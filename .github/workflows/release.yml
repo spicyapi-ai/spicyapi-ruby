@@ -1,0 +1,39 @@
+name: Release to RubyGems
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Build and push gem via RubyGems Trusted Publishing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Ruby 3.3
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: "3.3"
+
+      - name: Install test dependencies
+        run: bundle install
+
+      - name: Run Minitest suite
+        run: bundle exec ruby -Ilib:test test/spicyapi_test.rb
+
+      - name: Configure RubyGems Trusted Publishing credentials
+        uses: rubygems/configure-rubygems-credentials@44354d1a44d128dcb972f40e303d154df1d01577
+
+      - name: Build and push gem
+        run: |
+          gem build spicyapi.gemspec
+          gem push spicyapi-*.gem

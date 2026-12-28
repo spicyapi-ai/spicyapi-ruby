@@ -1,0 +1,7 @@
+--markup markdown
+--readme README.md
+lib/**/*.rb
+-
+LICENSE
+CHANGELOG.md
+SECURITY.md
