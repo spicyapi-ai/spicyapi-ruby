@@ -228,4 +228,115 @@ class SpicyAPIClientTest < Minitest::Test
     client = SpicyAPI::Client.new(api_key: nil)
     assert_raises(SpicyAPI::ConfigurationError) { client.get_task("tsk_1") }
   end
+
+  def test_unauthorized_response_redacts_diagnostics_and_nested_body
+    factory, = build_stub(status: 401, body: JSON.generate(
+      code: 40101, msg: "Rejected fixture-key", request_id: "r-fixture-key",
+      data: { details: ["Bearer fixture-key"] }
+    ))
+    client = SpicyAPI.new(api_key: " fixture-key ", http_factory: factory)
+    error = assert_raises(SpicyAPI::APIError) { client.get_task("task") }
+
+    assert_equal 401, error.status
+    assert_equal "40101", error.code
+    assert_includes error.message, "Rejected"
+    refute_includes error.message, "fixture-key"
+    refute_includes error.body.inspect, "fixture-key"
+    refute_includes client.inspect, "fixture-key"
+  end
+
+  def test_chat_error_falls_back_to_error_type
+    factory, = build_stub(status: 503, body: JSON.generate(
+      error: { type: "unavailable", message: "retry later fixture-key" }, request_id: "r-5"
+    ))
+    client = SpicyAPI.new(api_key: "fixture-key", http_factory: factory)
+    error = assert_raises(SpicyAPI::APIError) { client.chat_completions(model: "m", messages: []) }
+
+    assert_equal 503, error.status
+    assert_equal "unavailable", error.code
+    assert_equal "r-5", error.request_id
+    refute_includes error.message, "fixture-key"
+  end
+
+  def test_gateway_error_is_safe_even_without_json
+    factory, = build_stub(status: 502, body: "Gateway rejected fixture-key")
+    client = SpicyAPI.new(api_key: "fixture-key", http_factory: factory)
+    error = assert_raises(SpicyAPI::APIError) { client.list_models }
+
+    assert_equal 502, error.status
+    assert_nil error.code
+    refute_includes error.message, "fixture-key"
+    refute_includes error.body, "fixture-key"
+  end
+
+  def test_timeout_is_wrapped_without_echoing_credentials
+    factory = ->(*) { raise Timeout::Error, "read timeout for fixture-key" }
+    client = SpicyAPI.new(api_key: "fixture-key", http_factory: factory)
+    error = assert_raises(SpicyAPI::TransportError) { client.get_task("t") }
+
+    assert_includes error.message, "read timeout"
+    refute_includes error.full_message, "fixture-key"
+    assert_nil error.cause
+  end
+
+  def test_price_change_in_http_success_is_an_error
+    factory, = build_stub(body: JSON.generate(code: 40901, msg: "Price changed", request_id: "r-2"))
+    client = SpicyAPI.new(api_key: "fixture-key", http_factory: factory)
+    error = assert_raises(SpicyAPI::APIError) { client.create_task(model: "m", input: {}) }
+
+    assert_equal 200, error.status
+    assert_equal "40901", error.code
+    assert_equal "r-2", error.request_id
+  end
+
+  def test_invalid_cost_and_empty_quote_id_are_rejected_before_http
+    client = SpicyAPI.new(api_key: "fixture-key", http_factory: ->(*) { flunk "unexpected HTTP" })
+    ["", "1.0\n", "-1", "+1", "NaN", "1e-9", ".5", "1.", "0.0000000001", 1.0, false].each do |bad|
+      assert_raises(SpicyAPI::ConfigurationError) do
+        client.create_task(model: "m", input: {}, expected_cost: bad)
+      end
+    end
+    assert_raises(SpicyAPI::ConfigurationError) { client.create_task(model: "m", input: {}, quote_id: "  ") }
+  end
+
+  def test_nano_usd_and_zero_wait_are_sent_verbatim
+    factory, req = build_stub(status: 202, body: JSON.generate(code: 200, data: { taskId: "t" }))
+    client = SpicyAPI.new(api_key: "fixture-key", http_factory: factory, read_timeout: 45)
+    client.create_task(model: "m", input: {}, quote_id: "q", expected_cost: "0.000000001",
+                       wait_seconds: 0, retention_seconds: 0)
+
+    assert_equal "0.000000001", JSON.parse(req[:body])["expectedCost"]
+    assert_equal "0", req[:headers]["x-spicy-retention"]
+    assert_equal "/api/v1/jobs/createTask?wait=0", req[:target]
+    assert_equal 45, req[:read_timeout]
+  end
+
+  def test_quote_requires_a_usd_amount_and_currency
+    valid = { quoteId: "q", currency: "USD", estimatedCost: "1", maxCharge: "1" }
+    { currency: "EUR", quoteId: " ", estimatedCost: 1, maxCharge: "-1", expectedCharge: "NaN" }.each do |k, v|
+      factory, = build_stub(body: JSON.generate(code: 200, data: valid.merge(k => v)))
+      client = SpicyAPI.new(api_key: "fixture-key", http_factory: factory)
+      error = assert_raises(SpicyAPI::APIError) { client.quote(model: "m", input: {}) }
+      assert_includes error.message, "USD"
+    end
+  end
+
+  def test_polling_encodes_id_and_keeps_unknown_state_open
+    factory, req = build_stub(body: JSON.generate(code: 200, data: { state: "delayed", note: "fixture-key" }))
+    client = SpicyAPI.new(api_key: "fixture-key", base_url: " https://example.test/proxy/// ", http_factory: factory)
+    task = client.get_task(" a/b &+? ")
+
+    assert_equal "/proxy/api/v1/jobs/recordInfo?taskId=a%2Fb+%26%2B%3F", req[:target]
+    assert_equal "fixture-key", task["note"]
+    refute SpicyAPI.terminal_state?(task["state"])
+    assert SpicyAPI.terminal_state?(:expired)
+    assert SpicyAPI.terminal_state?(:canceled)
+  end
+
+  def test_ambiguous_base_urls_are_rejected_without_echoing_input
+    %w[https://fixture-key@example.test https://example.test/?key=fixture-key https://example.test/#fixture-key].each do |url|
+      error = assert_raises(SpicyAPI::ConfigurationError) { SpicyAPI.new(api_key: nil, base_url: url) }
+      refute_includes error.message, "fixture-key"
+    end
+  end
 end

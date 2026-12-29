@@ -4,7 +4,7 @@ Zero-dependency Ruby client for [SpicyAPI](https://spicyapi.ai) — unified acce
 audio, and chat models with upfront USD quoting and pay-as-you-go billing.
 
 - Platform: <https://spicyapi.ai>
-- Documentation: <https://docs.spicyapi.ai>
+- Documentation: <https://spicyapi.ai/docs>
 - Support: `support@spicyapi.ai`
 
 ## Installation

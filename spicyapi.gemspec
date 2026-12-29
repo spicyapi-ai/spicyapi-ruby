@@ -18,7 +18,7 @@ Gem::Specification.new do |spec|
 
   spec.metadata = {
     "homepage_uri" => "https://spicyapi.ai",
-    "documentation_uri" => "https://docs.spicyapi.ai",
+    "documentation_uri" => "https://spicyapi.ai/docs",
     "source_code_uri" => "https://github.com/spicyapi-ai/spicyapi-ruby",
     "bug_tracker_uri" => "https://github.com/spicyapi-ai/spicyapi-ruby/issues",
     "changelog_uri" => "https://github.com/spicyapi-ai/spicyapi-ruby/blob/main/CHANGELOG.md",

@@ -7,7 +7,7 @@ require_relative "spicyapi/client"
 # Official zero-dependency Ruby client for [SpicyAPI](https://spicyapi.ai).
 #
 # Full endpoint documentation and integration guides are published at
-# {https://docs.spicyapi.ai}.
+# {https://spicyapi.ai/docs}.
 #
 # @example Create a client from SPICY_API_KEY and quote a task
 #   client = SpicyAPI.new
@@ -18,7 +18,7 @@ require_relative "spicyapi/client"
 #   puts "#{quote['estimatedCost']} #{quote['currency']}"
 #
 # @see https://spicyapi.ai SpicyAPI platform
-# @see https://docs.spicyapi.ai SpicyAPI documentation
+# @see https://spicyapi.ai/docs SpicyAPI documentation
 module SpicyAPI
   # Terminal task states returned by `/api/v1/jobs/recordInfo`.
   TERMINAL_STATES = %w[succeeded failed canceled expired].freeze

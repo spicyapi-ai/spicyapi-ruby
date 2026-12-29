@@ -11,7 +11,7 @@ module SpicyAPI
   # task status inspection, and OpenAI-compatible chat completions.
   #
   # @see https://spicyapi.ai
-  # @see https://docs.spicyapi.ai
+  # @see https://spicyapi.ai/docs
   class Client
     # Default SpicyAPI production origin.
     DEFAULT_BASE_URL = "https://api.spicyapi.ai"
@@ -50,6 +50,11 @@ module SpicyAPI
       @http_factory = http_factory || ->(host, port) { Net::HTTP.new(host, port) }
     end
 
+    # Diagnostic output excludes the API key and the transport.
+    def inspect
+      "#<#{self.class} base_url=#{@base_url.inspect}>"
+    end
+
     # Fetches the public model catalog from `GET /console/v1/catalog/models`.
     #
     # This route is publicly readable and does not require an API key.
@@ -80,7 +85,13 @@ module SpicyAPI
       payload["callBackUrl"] = callback_url if callback_url
 
       response = perform_request(:post, "/api/v1/jobs/quote", body: payload, auth_required: true)
-      parse_envelope(response)
+      data = parse_envelope(response)
+      unless data.is_a?(Hash) && data["currency"] == "USD" && data["quoteId"].is_a?(String) &&
+             !data["quoteId"].strip.empty? && valid_usd?(data["estimatedCost"]) && valid_usd?(data["maxCharge"]) &&
+             (data["expectedCharge"].nil? || valid_usd?(data["expectedCharge"]))
+        raise api_error("Expected a valid USD quote", status: response.code.to_i)
+      end
+      data
     end
 
     # Submits an asynchronous generation task via `POST /api/v1/jobs/createTask`.
@@ -106,6 +117,12 @@ module SpicyAPI
       wait_seconds: nil,
       retention_seconds: nil
     )
+      unless expected_cost.nil? || valid_usd?(expected_cost)
+        raise ConfigurationError, "expected_cost must be a non-negative USD decimal string with at most nine fractional digits"
+      end
+      unless quote_id.nil? || (quote_id.is_a?(String) && !quote_id.strip.empty?)
+        raise ConfigurationError, "quote_id must be a non-empty string"
+      end
       validate_non_negative!("wait_seconds", wait_seconds)
       validate_non_negative!("retention_seconds", retention_seconds)
 
@@ -225,7 +242,27 @@ module SpicyAPI
 
       http.start { |conn| conn.request(request) }
     rescue Timeout::Error, SocketError, SystemCallError, IOError, OpenSSL::SSL::SSLError => e
-      raise TransportError, "HTTP transport failure: #{e.message}"
+      raise TransportError, "HTTP transport failure: #{redact(e.message)}", cause: nil
+    end
+
+    def valid_usd?(value)
+      value.is_a?(String) && /\A[0-9]+(?:\.[0-9]{1,9})?\z/.match?(value)
+    end
+
+    def redact(value)
+      return value unless @api_key
+
+      case value
+      when String then value.gsub(@api_key, "[REDACTED]")
+      when Hash then value.to_h { |name, item| [redact(name), redact(item)] }
+      when Array then value.map { |item| redact(item) }
+      else value
+      end
+    end
+
+    def api_error(message, status:, code: nil, request_id: nil, body: nil)
+      APIError.new(redact(message), status: status, code: redact(code),
+                   request_id: redact(request_id&.to_s), body: redact(body))
     end
 
     def parse_envelope(response)
@@ -237,7 +274,7 @@ module SpicyAPI
         if parsed.is_a?(Hash)
           message = parsed["msg"].to_s.strip
           message = "Request failed with HTTP #{status}" if message.empty?
-          raise APIError.new(
+          raise api_error(
             message,
             status: status,
             code: parsed["code"]&.to_s,
@@ -246,7 +283,7 @@ module SpicyAPI
           )
         end
 
-        raise APIError.new(
+        raise api_error(
           raw.empty? ? "Request failed with HTTP #{status}" : raw,
           status: status,
           body: raw
@@ -254,13 +291,13 @@ module SpicyAPI
       end
 
       unless parsed.is_a?(Hash)
-        raise APIError.new("Expected a JSON envelope from SpicyAPI", status: status, body: raw)
+        raise api_error("Expected a JSON envelope from SpicyAPI", status: status, body: raw)
       end
 
       if parsed["code"] != 200
         message = parsed["msg"].to_s.strip
         message = "Unexpected API envelope code #{parsed['code']}" if message.empty?
-        raise APIError.new(
+        raise api_error(
           message,
           status: status,
           code: parsed["code"]&.to_s,
@@ -271,7 +308,7 @@ module SpicyAPI
 
       data = parsed["data"]
       if data.nil?
-        raise APIError.new(
+        raise api_error(
           "Response envelope succeeded without a data payload",
           status: status,
           request_id: parsed["request_id"],
@@ -292,7 +329,7 @@ module SpicyAPI
       end
 
       unless parsed.is_a?(Hash)
-        raise APIError.new("Expected a JSON object from /v1/chat/completions", status: status, body: raw)
+        raise api_error("Expected a JSON object from /v1/chat/completions", status: status, body: raw)
       end
 
       task_id = response["x-spicy-task-id"]
@@ -306,7 +343,7 @@ module SpicyAPI
         message = err["message"].to_s.strip
         message = "Chat completion failed with HTTP #{status}" if message.empty?
         code = err["code"] || err["type"]
-        return APIError.new(
+        return api_error(
           message,
           status: status,
           code: code&.to_s,
@@ -315,7 +352,7 @@ module SpicyAPI
         )
       end
 
-      APIError.new(
+      api_error(
         raw.empty? ? "Chat completion failed with HTTP #{status}" : raw,
         status: status,
         body: parsed || raw
@@ -356,9 +393,13 @@ module SpicyAPI
         raise ConfigurationError, "base_url must be an absolute http:// or https:// URL"
       end
 
+      if uri.userinfo || uri.query || uri.fragment
+        raise ConfigurationError, "base_url must not include credentials, a query or a fragment"
+      end
+
       trimmed
     rescue URI::InvalidURIError
-      raise ConfigurationError, "base_url must be a valid URL"
+      raise ConfigurationError, "base_url must be a valid URL", cause: nil
     end
 
     def validate_non_negative!(name, value)
